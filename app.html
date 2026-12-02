@@ -1638,7 +1638,7 @@
 <div id="gpsAlerta" class="gps-obrigatorio" style="display:none;">
                 <div class="icon"><i data-lucide="map-pin" style="width:32px;height:32px;"></i></div>
 <div class="texto">GPS Obrigatório!</div>
-                <div class="subtexto">A localização é coletada das 07h às 19h (seg-sáb), e some quando o app é fechado.</div>
+                <div class="subtexto">A localização é coletada das 07h às 20h (seg-sáb), e some quando o app é fechado.</div>
                 <button class="btn-ativar-gps" onclick="ativarGPS()"><i data-lucide="unlock" style="width:16px;height:16px;vertical-align:-3px;"></i> Ativar GPS</button>
             </div>
 
@@ -2159,13 +2159,13 @@ promotorLogado = promotor;
 }
 
 // ============================================
-// JANELA DE TRABALHO FIXA (07h-19h, seg-sáb — domingo bloqueado o dia todo)
+// JANELA DE TRABALHO FIXA (07h-20h, seg-sáb — domingo bloqueado o dia todo)
 // ============================================
 function estaDentroHorarioTrabalho() {
     const agora = new Date();
     if (agora.getDay() === 0) return false; // domingo
     const minutosAgora = agora.getHours() * 60 + agora.getMinutes();
-    return minutosAgora >= (7 * 60) && minutosAgora < (19 * 60);
+    return minutosAgora >= (7 * 60) && minutosAgora < (20 * 60);
 }
 
 // ============================================
@@ -2182,7 +2182,7 @@ function verificarGPS() {
     if (!estaDentroHorarioTrabalho()) {
         alerta.style.display = 'block';
         alerta.querySelector('.texto').innerHTML = '<i data-lucide="clock" style="width:18px;height:18px;vertical-align:-3px;"></i> Fora do horário de trabalho';
-        alerta.querySelector('.subtexto').textContent = 'A localização só é coletada das 07h às 19h, de segunda a sábado.';
+        alerta.querySelector('.subtexto').textContent = 'A localização só é coletada das 07h às 20h, de segunda a sábado.';
         alerta.querySelector('.btn-ativar-gps').style.display = 'none';
         if (typeof lucide !== 'undefined') lucide.createIcons();
         return;
@@ -2224,7 +2224,7 @@ function ativarGPS() {
     const alerta = document.getElementById('gpsAlerta');
 
     if (!estaDentroHorarioTrabalho()) {
-        showToast('⏰ A localização só é coletada das 07h às 19h, de segunda a sábado.', 'error');
+        showToast('⏰ A localização só é coletada das 07h às 20h, de segunda a sábado.', 'error');
         return;
     }
 
