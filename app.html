@@ -2637,7 +2637,34 @@ function calcularSemanaDoMes(data) {
     return { semana, mes, ano };
 }
 
-async function obterRoteirosDoDiaCerto(diaSemana, mes, ano, semana) {
+async function obterRoteirosDoDiaCerto(diaSemana, mes, ano, semana, dataISO) {
+    let roteiros = await obterRoteirosBase(diaSemana, mes, ano, semana);
+    // Troca automática de loja por feriado municipal (não altera o roteiro oficial)
+    try {
+        if (!dataISO) {
+            const d = new Date();
+            dataISO = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+        }
+        const trocas = await apiFetch(`/rest/v1/roteiro_trocas?promotor_id=eq.${promotorLogado.id}&data=eq.${dataISO}&select=*`);
+        if (trocas.length > 0) {
+            const resultado = [];
+            for (const r of roteiros) {
+                const t = trocas.find(x => (x.turno || 'manha') === (r.turno || 'manha'));
+                if (!t) { resultado.push(r); continue; }
+                if (!t.loja_id) continue; // sem visita nesse dia
+                const lojaTroca = await apiFetch(`/rest/v1/lojas?id=eq.${t.loja_id}&select=*`);
+                if (lojaTroca.length > 0) resultado.push({ ...r, lojas: lojaTroca[0], loja_id: t.loja_id, troca_feriado: true });
+                else resultado.push(r);
+            }
+            return resultado;
+        }
+    } catch (erro) {
+        console.warn('Trocas de feriado indisponíveis:', erro);
+    }
+    return roteiros;
+}
+
+async function obterRoteirosBase(diaSemana, mes, ano, semana) {
     let roteiros = await apiFetch(
         `/rest/v1/roteiros?promotor_id=eq.${promotorLogado.id}&dia_semana=eq.${diaSemana}&mes=eq.${mes}&ano=eq.${ano}&semana=eq.${semana}&select=*,lojas(*)`
     );
@@ -3515,8 +3542,8 @@ async function carregarLojaDoDia() {
         const diaSemana = diasSemana[hoje.getDay()];
         const dataHoje = hoje.toISOString().split('T')[0];
 
-        const feriados = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=eq.${promotorLogado.estado}&ativo=eq.true&tipo=neq.reuniao`);
-        const feriadoNacional = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=is.null&ativo=eq.true&tipo=neq.reuniao`);
+        const feriados = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=eq.${promotorLogado.estado}&cidade=is.null&ativo=eq.true&tipo=neq.reuniao`);
+        const feriadoNacional = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=is.null&cidade=is.null&ativo=eq.true&tipo=neq.reuniao`);
 
         if (feriados.length > 0 || feriadoNacional.length > 0) {
             nomeEl.textContent = '🎉 Hoje é feriado!';
@@ -3764,8 +3791,8 @@ async function executarRegistroPonto(tipo, fotoUrl) {
 
     // ===== 2. VERIFICAR FERIADO =====
     const dataHoje = hoje.toISOString().split('T')[0];
-        const feriados = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=eq.${promotorLogado.estado}&ativo=eq.true&tipo=neq.reuniao`);
-        const feriadoNacional = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=is.null&ativo=eq.true&tipo=neq.reuniao`);
+        const feriados = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=eq.${promotorLogado.estado}&cidade=is.null&ativo=eq.true&tipo=neq.reuniao`);
+        const feriadoNacional = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&estado=is.null&cidade=is.null&ativo=eq.true&tipo=neq.reuniao`);
 
     if (feriados.length > 0 || feriadoNacional.length > 0) {
         msgDiv.style.display = 'block';
@@ -5284,7 +5311,7 @@ const pontos = await apiFetch(
 
         // ===== CORREÇÃO 2: buscar TODOS os feriados do período de uma vez só =====
         const feriadosPeriodo = await apiFetch(
-            `/rest/v1/feriados?data=gte.${dataInicio}&data=lte.${dataFim}&or=(estado.eq.${promotorLogado.estado},estado.is.null)&ativo=eq.true`
+            `/rest/v1/feriados?data=gte.${dataInicio}&data=lte.${dataFim}&or=(estado.eq.${promotorLogado.estado},estado.is.null)&cidade=is.null&ativo=eq.true`
         );
         const feriadosMap = {};
         feriadosPeriodo.forEach(f => {
@@ -6068,7 +6095,7 @@ async function getLojaDoDia() {
         const diaSemana = diasSemana[hoje.getDay()];
         const dataHoje = hoje.toISOString().split('T')[0];
         
-const feriados = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&ativo=eq.true`);
+const feriados = await apiFetch(`/rest/v1/feriados?data=eq.${dataHoje}&cidade=is.null&ativo=eq.true`);
         if (feriados.length > 0) return null;
 
         const reuniaoHoje = await buscarReuniaoHoje();
