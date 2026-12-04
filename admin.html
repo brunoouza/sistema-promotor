@@ -1985,6 +1985,14 @@
                 </div>
                 <div class="table-wrapper"><table><thead><tr><th>ID</th><th>Data</th><th>Descrição</th><th>Estado</th><th>Ações</th></tr></thead><tbody id="tabelaFeriados"><tr><td colspan="5" class="loading">Carregando...</td></tr></tbody></table></div>
             </div>
+            <div class="card" style="margin-top:16px;">
+                <div class="flex-between">
+                    <h2>🔄 Trocas automáticas por feriado municipal</h2>
+                    <button class="btn btn-primary btn-sm" onclick="processarTrocasFeriados(true)">🔁 Verificar agora</button>
+                </div>
+                <p style="color:#64748b;font-size:13px;margin:6px 0 12px;">O sistema confere os próximos 21 dias, troca as lojas sozinho e mostra aqui o que mudou. O roteiro oficial não é alterado.</p>
+                <div id="listaTrocasFeriado"><div class="loading">Carregando...</div></div>
+            </div>
         </div>
 
         <div id="tabValidador" class="tab-content">
@@ -2429,7 +2437,16 @@
         <div class="form-grid">
             <div class="form-group"><label>Data</label><input type="date" id="formFeriadoData"></div>
             <div class="form-group"><label>Descrição</label><input type="text" id="formFeriadoDescricao" placeholder="Feriado Nacional"></div>
-            <div class="form-group"><label>Estado</label><select id="formFeriadoEstado"><option value="">Nacional (todos)</option><option value="SP">SP</option><option value="RJ">RJ</option></select></div>
+            <div class="form-group"><label>Abrangência</label><select id="formFeriadoEstado" onchange="alternarAbrangenciaFeriado()"><option value="">Nacional (todos)</option><option value="SP">Estado de SP</option><option value="RJ">Estado do RJ</option><option value="CIDADE">🏙️ Municipal (escolher cidades)</option></select></div>
+        </div>
+        <div id="boxCidadesFeriado" style="display:none;margin-top:12px;">
+            <label style="font-weight:600;font-size:14px;">Cidades com este feriado (só valem para lojas dessas cidades):</label>
+            <div style="margin:6px 0;display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="btn btn-sm btn-warning" onclick="selecionarGrupoCidadesFeriado('abc')">Grande ABC</button>
+                <button type="button" class="btn btn-sm btn-warning" onclick="selecionarGrupoCidadesFeriado('limpar')">Limpar</button>
+            </div>
+            <div id="listaCidadesFeriado" style="max-height:220px;overflow:auto;border:1px solid #e2e8f0;border-radius:8px;padding:8px;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:4px;"></div>
+            <p style="font-size:12px;color:#64748b;margin-top:6px;">As cidades vêm do cadastro das lojas ativas. Se o promotor tiver visita numa loja da cidade nesse dia, o sistema troca automaticamente com outro dia da mesma semana e avisa você aqui.</p>
         </div>
         <div class="btn-group" style="margin-top:16px;">
             <button class="btn btn-primary" onclick="salvarFeriado()">💾 Salvar</button>
@@ -3554,6 +3571,8 @@ await Promise.all([
         carregarAdmMaster(),
         carregarFiltrosRespostas()
     ]);
+    // Verifica feriados municipais próximos e faz as trocas de loja automaticamente
+    processarTrocasFeriados(false);
 }
 
 // ============================================
@@ -4335,8 +4354,11 @@ async function calcularCumprimentoRoteiro(promotorId, inicio, fim) {
     const diasComPonto = new Set(pontos.map(p => p.data));
 
     // Feriados no período (não conta como dia esperado de visita)
-    const feriados = await apiFetch(`/rest/v1/feriados?data=gte.${inicio}&data=lte.${fim}&select=data,tipo`);
+    const feriados = await apiFetch(`/rest/v1/feriados?data=gte.${inicio}&data=lte.${fim}&cidade=is.null&select=data,tipo`);
     const diasFeriado = new Set(feriados.filter(f => f.tipo !== 'reuniao').map(f => f.data));
+    // Trocas automáticas de loja por feriado municipal
+    let trocasPeriodo = [];
+    try { trocasPeriodo = await apiFetch(`/rest/v1/roteiro_trocas?promotor_id=eq.${promotorId}&data=gte.${inicio}&data=lte.${fim}&select=*`); } catch (e) { trocasPeriodo = []; }
 
     let total = 0, visitados = 0;
     const dias = [];
@@ -4362,7 +4384,14 @@ async function calcularCumprimentoRoteiro(promotorId, inicio, fim) {
 
             if (roteirosDoDia.length > 0) {
                 // Lojas únicas nesse dia (pode ter manhã e tarde, por exemplo)
-                const lojasUnicas = [...new Map(roteirosDoDia.filter(r => r.lojas).map(r => [r.lojas.id, r.lojas])).values()];
+                const trocasDoDia = trocasPeriodo.filter(t => t.data === dataStr);
+                const lojasEfetivas = roteirosDoDia.filter(r => r.lojas).map(r => {
+                    const t = trocasDoDia.find(x => (x.turno || 'manha') === (r.turno || 'manha'));
+                    if (!t) return r.lojas;
+                    if (!t.loja_id) return null;
+                    return todasLojas.find(l => l.id === t.loja_id) || { id: t.loja_id, nome: `Loja #${t.loja_id}` };
+                }).filter(Boolean);
+                const lojasUnicas = [...new Map(lojasEfetivas.map(l => [l.id, l])).values()];
                 lojasUnicas.forEach(loja => {
                     total++;
                     const visitou = diasComPonto.has(dataStr);
@@ -5785,6 +5814,7 @@ async function carregarFeriados() {
         
         if (dados.length === 0) { 
             tbody.innerHTML = `<tr><td colspan="5" class="empty-state">Nenhum feriado ou reunião cadastrado</td></tr>`; 
+            carregarTrocasFeriado();
             return; 
         }
         
@@ -5806,7 +5836,7 @@ async function carregarFeriados() {
                     estado = '<span class="badge badge-info" style="background:#8b5cf6;color:white;">📅 Reunião</span>';
                 }
             } else {
-                estado = f.estado ? `<span class="badge badge-info">${f.estado}</span>` : '<span class="badge badge-gray">🌍 Nacional</span>';
+                estado = f.cidade ? `<span class="badge badge-info" style="background:#0ea5e9;color:white;">🏙️ ${f.cidade}${f.estado ? '/' + f.estado : ''}</span>` : (f.estado ? `<span class="badge badge-info">${f.estado}</span>` : '<span class="badge badge-gray">🌍 Nacional</span>');
             }
             
             // ===== ÍCONE E COR =====
@@ -5837,6 +5867,7 @@ const statusFeriado = f.ativo !== false ? '<span class="badge badge-success">Ati
         });
         
         tbody.innerHTML = html;
+        carregarTrocasFeriado();
         
     } catch (erro) { 
         tbody.innerHTML = `<tr><td colspan="5" class="loading">❌ ${erro.message}</td></tr>`; 
@@ -5848,28 +5879,235 @@ function abrirModalFeriado() {
     document.getElementById('formFeriadoData').value = '';
     document.getElementById('formFeriadoDescricao').value = '';
     document.getElementById('formFeriadoEstado').value = '';
+    montarListaCidadesFeriado();
+    alternarAbrangenciaFeriado();
     document.getElementById('modalFeriado').classList.add('active');
+}
+
+function normalizarCidade(t) {
+    return (t || '').toString().normalize('NFD').replace(/[̀-ͯ]/g, '').trim().toLowerCase();
+}
+
+function montarListaCidadesFeriado() {
+    const mapa = {};
+    todasLojas.forEach(l => {
+        if (!l.cidade) return;
+        const chave = normalizarCidade(l.cidade) + '|' + (l.estado || '');
+        if (!mapa[chave]) mapa[chave] = { cidade: l.cidade.trim(), estado: l.estado || '' };
+    });
+    const cidades = Object.values(mapa).sort((a, b) => a.cidade.localeCompare(b.cidade, 'pt-BR'));
+    const div = document.getElementById('listaCidadesFeriado');
+    if (cidades.length === 0) { div.innerHTML = '<span style="color:#94a3b8;">Nenhuma loja com cidade cadastrada.</span>'; return; }
+    div.innerHTML = cidades.map((c, i) => `
+        <label style="display:flex;gap:6px;align-items:center;font-size:13px;cursor:pointer;">
+            <input type="checkbox" class="chkCidadeFeriado" data-cidade="${c.cidade.replace(/"/g, '&quot;')}" data-estado="${c.estado}">
+            ${c.cidade}${c.estado ? ' / ' + c.estado : ''}
+        </label>`).join('');
+}
+
+function alternarAbrangenciaFeriado() {
+    const v = document.getElementById('formFeriadoEstado').value;
+    document.getElementById('boxCidadesFeriado').style.display = v === 'CIDADE' ? 'block' : 'none';
+}
+
+function selecionarGrupoCidadesFeriado(grupo) {
+    const abc = ['santo andre', 'sao bernardo do campo', 'sao caetano do sul', 'diadema', 'maua', 'ribeirao pires', 'rio grande da serra'];
+    document.querySelectorAll('.chkCidadeFeriado').forEach(chk => {
+        if (grupo === 'limpar') chk.checked = false;
+        else if (grupo === 'abc' && abc.includes(normalizarCidade(chk.dataset.cidade))) chk.checked = true;
+    });
 }
 
 async function salvarFeriado() {
     const data = document.getElementById('formFeriadoData').value;
     const descricao = document.getElementById('formFeriadoDescricao').value.trim();
-    const estado = document.getElementById('formFeriadoEstado').value || null;
+    const abrangencia = document.getElementById('formFeriadoEstado').value;
     if (!data || !descricao) { showToast('⚠️ Preencha data e descrição!', 'error'); return; }
-    try { await apiFetch('/rest/v1/feriados', 'POST', { data, descricao, estado }); showToast('✅ Feriado cadastrado!'); fecharModal('modalFeriado'); carregarFeriados(); } catch (erro) { showToast('❌ Erro: ' + erro.message, 'error'); }
+    try {
+        if (abrangencia === 'CIDADE') {
+            const marcadas = [...document.querySelectorAll('.chkCidadeFeriado:checked')];
+            if (marcadas.length === 0) { showToast('⚠️ Marque pelo menos uma cidade!', 'error'); return; }
+            const linhas = marcadas.map(c => ({ data, descricao, estado: c.dataset.estado || null, cidade: c.dataset.cidade }));
+            await apiFetch('/rest/v1/feriados', 'POST', linhas);
+            showToast(`✅ Feriado municipal cadastrado em ${linhas.length} cidade(s)!`);
+            fecharModal('modalFeriado');
+            await carregarFeriados();
+            processarTrocasFeriados(true);
+        } else {
+            await apiFetch('/rest/v1/feriados', 'POST', { data, descricao, estado: abrangencia || null });
+            showToast('✅ Feriado cadastrado!');
+            fecharModal('modalFeriado');
+            carregarFeriados();
+        }
+    } catch (erro) { showToast('❌ Erro: ' + erro.message, 'error'); }
+}
+
+// ============================================
+// TROCA AUTOMÁTICA DE LOJA EM FERIADO MUNICIPAL
+// ============================================
+function dataISOLocal(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function dataBR(iso) { return iso.split('-').reverse().join('/'); }
+
+let processandoTrocasFeriado = false;
+
+async function processarTrocasFeriados(manual) {
+    if (processandoTrocasFeriado) return;
+    processandoTrocasFeriado = true;
+    try {
+        const diasSemana = ['domingo', 'segunda', 'terca', 'quarta', 'quinta', 'sexta', 'sabado'];
+        const hoje = new Date(); hoje.setHours(0, 0, 0, 0);
+        const fim = new Date(hoje); fim.setDate(fim.getDate() + 21);
+        const iHoje = dataISOLocal(hoje), iFim = dataISOLocal(fim);
+
+        const feriados = await apiFetch(`/rest/v1/feriados?data=gte.${iHoje}&data=lte.${iFim}&ativo=eq.true&tipo=neq.reuniao&select=*`);
+        const municipais = feriados.filter(f => f.cidade);
+        if (municipais.length === 0) { if (manual) showToast('ℹ️ Nenhum feriado municipal nos próximos 21 dias.'); carregarTrocasFeriado(); return; }
+        const diasNacionais = new Set(feriados.filter(f => !f.cidade && !f.estado).map(f => f.data));
+
+        const promotores = await apiFetch('/rest/v1/promotores?tipo=eq.promotor&ativo=eq.true&select=id,nome');
+        const roteiros = await apiFetch('/rest/v1/roteiros?select=*,lojas(id,nome,cidade,estado)');
+        const trocasExist = await apiFetch(`/rest/v1/roteiro_trocas?data=gte.${iHoje}&data=lte.${iFim}&select=promotor_id,data,turno,feriado_id`);
+
+        const jaTem = (pid, data, turno) => trocasExist.some(t => t.promotor_id === pid && t.data === data && (t.turno || 'manha') === turno);
+        const turnoDe = r => r.turno || 'manha';
+        const mesmaCidade = (loja, f) => loja && normalizarCidade(loja.cidade) === normalizarCidade(f.cidade) && (!loja.estado || !f.estado || loja.estado === f.estado);
+        const holidayEm = (data, loja) => municipais.some(f => f.data === data && mesmaCidade(loja, f));
+
+        function roteiroDoDia(pid, d) {
+            const dia = diasSemana[d.getDay()], mes = d.getMonth() + 1, ano = d.getFullYear(), sem = calcularSemanaCiclica(d);
+            const meus = roteiros.filter(r => r.promotor_id === pid && r.dia_semana === dia && r.semana === sem);
+            let rows = meus.filter(r => r.mes === mes && r.ano === ano);
+            if (rows.length === 0) rows = meus.filter(r => r.roteiro_recorrente);
+            return rows.filter(r => r.lojas);
+        }
+
+        const novas = [];
+        const semSolucao = [];
+
+        for (const f of municipais) {
+            const D = new Date(f.data + 'T00:00:00');
+            if (D.getDay() === 0) continue;
+            for (const pr of promotores) {
+                const rowsD = roteiroDoDia(pr.id, D);
+                const afetadas = rowsD.filter(r => mesmaCidade(r.lojas, f) && !jaTem(pr.id, f.data, turnoDe(r)));
+                if (afetadas.length === 0) continue;
+
+                // candidatos: outros dias da mesma semana (seg-sáb), hoje em diante
+                const seg = new Date(D); seg.setDate(seg.getDate() - ((D.getDay() + 6) % 7));
+                const candidatos = [];
+                for (let k = 0; k < 6; k++) {
+                    const E = new Date(seg); E.setDate(E.getDate() + k);
+                    const iE = dataISOLocal(E);
+                    if (iE === f.data || E < hoje) continue;
+                    if (diasNacionais.has(iE)) continue;
+                    const rowsE = roteiroDoDia(pr.id, E);
+                    if (rowsE.length === 0) continue;
+                    if (rowsE.some(r => holidayEm(iE, r.lojas))) continue;
+                    if (rowsE.some(r => jaTem(pr.id, iE, turnoDe(r)))) continue;
+                    candidatos.push({ E, iE, rowsE, dist: Math.abs(E - D) });
+                }
+                candidatos.sort((a, b) => a.dist - b.dist || a.E - b.E);
+                const escolhido = candidatos.find(c => c.rowsE.length >= afetadas.length) || null;
+
+                if (!escolhido) {
+                    afetadas.forEach(a => {
+                        novas.push({ promotor_id: pr.id, data: f.data, turno: turnoDe(a), loja_original_id: a.lojas.id, loja_id: null, feriado_id: f.id, tipo: 'sem_troca', visto: false,
+                            motivo: `${f.descricao} (${f.cidade}) — sem outro dia disponível na semana` });
+                        semSolucao.push(pr.nome);
+                    });
+                    continue;
+                }
+
+                const usadas = new Set();
+                afetadas.forEach(a => {
+                    let b = escolhido.rowsE.find(r => !usadas.has(r) && turnoDe(r) === turnoDe(a)) || escolhido.rowsE.find(r => !usadas.has(r));
+                    usadas.add(b);
+                    novas.push({ promotor_id: pr.id, data: f.data, turno: turnoDe(a), loja_original_id: a.lojas.id, loja_id: b.lojas.id, feriado_id: f.id, tipo: 'troca', visto: false,
+                        motivo: `${f.descricao} (${f.cidade}) — inversão com ${dataBR(escolhido.iE)}` });
+                    novas.push({ promotor_id: pr.id, data: escolhido.iE, turno: turnoDe(b), loja_original_id: b.lojas.id, loja_id: a.lojas.id, feriado_id: f.id, tipo: 'troca', visto: false,
+                        motivo: `${f.descricao} (${f.cidade}) — inversão com ${dataBR(f.data)}` });
+                });
+                // evita reutilizar o mesmo dia candidato por outro feriado no mesmo ciclo
+                usadas.forEach(b => trocasExist.push({ promotor_id: pr.id, data: escolhido.iE, turno: turnoDe(b), feriado_id: f.id }));
+                afetadas.forEach(a => trocasExist.push({ promotor_id: pr.id, data: f.data, turno: turnoDe(a), feriado_id: f.id }));
+            }
+        }
+
+        if (novas.length > 0) {
+            await apiFetch('/rest/v1/roteiro_trocas', 'POST', novas);
+            const nPromotores = new Set(novas.map(n => n.promotor_id)).size;
+            showToast(`🔄 Feriado municipal: ${nPromotores} promotor(es) tiveram a loja trocada automaticamente. Veja em Feriados.`, semSolucao.length ? 'error' : 'success');
+        } else if (manual) {
+            showToast('✅ Tudo certo: nenhuma troca nova necessária.');
+        }
+        carregarTrocasFeriado();
+    } catch (erro) {
+        console.error('Erro nas trocas de feriado:', erro);
+        if (manual) showToast('❌ Erro ao processar trocas: ' + erro.message + ' (o SQL das trocas foi executado?)', 'error');
+    } finally {
+        processandoTrocasFeriado = false;
+    }
+}
+
+async function carregarTrocasFeriado() {
+    const div = document.getElementById('listaTrocasFeriado');
+    if (!div) return;
+    try {
+        const hoje = dataISOLocal(new Date());
+        const trocas = await apiFetch(`/rest/v1/roteiro_trocas?data=gte.${hoje}&order=data,promotor_id&select=*,promotores(nome)`);
+        if (trocas.length === 0) { div.innerHTML = '<div class="empty-state">Nenhuma troca programada.</div>'; return; }
+        const lojasMap = {};
+        todasLojas.forEach(l => lojasMap[l.id] = l.nome);
+        const nome = id => id ? (lojasMap[id] || `Loja #${id}`) : '—';
+        let html = '<div class="table-wrapper"><table><thead><tr><th>Data</th><th>Promotor</th><th>Turno</th><th>Roteiro oficial</th><th>Vai visitar</th><th>Motivo</th><th></th></tr></thead><tbody>';
+        trocas.forEach(t => {
+            const novo = t.visto === false ? '<span class="badge badge-success">NOVO</span> ' : '';
+            const destino = t.loja_id ? `<strong>${nome(t.loja_id)}</strong>` : '<span style="color:#dc2626;font-weight:600;">Sem visita (sem outro dia na semana)</span>';
+            html += `<tr>
+                <td>${novo}${dataBR(t.data)}</td>
+                <td>${t.promotores?.nome || '-'}</td>
+                <td>${t.turno === 'tarde' ? 'Tarde' : 'Manhã'}</td>
+                <td>${nome(t.loja_original_id)}</td>
+                <td>${destino}</td>
+                <td style="font-size:12px;color:#64748b;">${t.motivo || ''}</td>
+                <td><button class="btn btn-danger btn-sm" onclick="desfazerTrocaFeriado(${t.id})">↩️ Desfazer</button></td>
+            </tr>`;
+        });
+        html += '</tbody></table></div>';
+        div.innerHTML = html;
+        const naoVistas = trocas.filter(t => t.visto === false).map(t => t.id);
+        if (naoVistas.length && document.getElementById('tabFeriados')?.classList.contains('active')) {
+            apiFetch(`/rest/v1/roteiro_trocas?id=in.(${naoVistas.join(',')})`, 'PATCH', { visto: true }).catch(() => {});
+        }
+    } catch (erro) {
+        div.innerHTML = `<div class="empty-state" style="color:#64748b;">Trocas indisponíveis (${erro.message}). Execute o SQL de trocas no Supabase.</div>`;
+    }
+}
+
+async function desfazerTrocaFeriado(id) {
+    if (!confirm('Desfazer esta troca? Se ela fizer par com outra (inversão), desfaça as duas linhas para voltar ao roteiro oficial. Observação: ao verificar de novo, o sistema pode recriá-la; para evitar, desative o feriado.')) return;
+    try {
+        await apiFetch(`/rest/v1/roteiro_trocas?id=eq.${id}`, 'DELETE');
+        showToast('↩️ Troca desfeita.');
+        carregarTrocasFeriado();
+    } catch (erro) { showToast('❌ Erro: ' + erro.message, 'error'); }
 }
 
 async function toggleFeriado(id, ativo) {
     try {
         await apiFetch(`/rest/v1/feriados?id=eq.${id}`, 'PATCH', { ativo });
+        if (!ativo) { try { await apiFetch(`/rest/v1/roteiro_trocas?feriado_id=eq.${id}`, 'DELETE'); } catch (e) {} }
         showToast(ativo ? '✅ Feriado ativado!' : '⛔ Feriado desativado!');
-        carregarFeriados();
+        await carregarFeriados();
+        if (ativo) processarTrocasFeriados(false);
     } catch (erro) { showToast('❌ Erro: ' + erro.message, 'error'); }
 }
 
 async function deletarFeriado(id) {
     if (!confirm('Tem certeza que quer excluir este feriado?')) return;
-    try { await apiFetch(`/rest/v1/feriados?id=eq.${id}`, 'DELETE'); showToast('🗑️ Feriado excluído!'); carregarFeriados(); } catch (erro) { showToast('❌ Erro: ' + erro.message, 'error'); }
+    try { try { await apiFetch(`/rest/v1/roteiro_trocas?feriado_id=eq.${id}`, 'DELETE'); } catch (e) {} await apiFetch(`/rest/v1/feriados?id=eq.${id}`, 'DELETE'); showToast('🗑️ Feriado excluído!'); carregarFeriados(); } catch (erro) { showToast('❌ Erro: ' + erro.message, 'error'); }
 }
 
 // ============================================
