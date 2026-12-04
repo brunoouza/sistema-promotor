@@ -10340,7 +10340,7 @@ async function carregarMapaLojas() {
         const lojas = await apiFetch('/rest/v1/lojas?order=id');
         
 // Buscar promotores ativos (já com a última localização conhecida)
-    const promotores = await apiFetch('/rest/v1/promotores?ativo=eq.true&tipo=eq.promotor&select=id,nome,ultima_latitude,ultima_longitude,ultima_localizacao_em,ultima_precisao_metros');
+    const promotores = await apiFetch('/rest/v1/promotores?ativo=eq.true&tipo=eq.promotor&select=id,nome,ultima_latitude,ultima_longitude,ultima_localizacao_em,ultima_precisao_metros,ultimo_acesso');
         
         // ===== 2. PROCESSAR DADOS =====
         // Considera "online" quem atualizou a localização nas últimas 4 horas
@@ -10510,6 +10510,31 @@ const precisaoTexto = promotor.ultima_precisao_metros ? `~${Math.round(promotor.
             divLista.innerHTML = htmlLista;
         }
         
+        // ===== LISTA DOS OFFLINE (com o último acesso de cada um) =====
+        const listaOffline = promotores
+            .filter(p => !ultimaLocalizacao[p.id])
+            .map(p => {
+                const datas = [p.ultimo_acesso, p.ultima_localizacao_em].filter(Boolean).map(d => new Date(d));
+                return { nome: p.nome, ultimo: datas.length ? new Date(Math.max(...datas)) : null };
+            })
+            .sort((a, b) => (b.ultimo ? b.ultimo.getTime() : 0) - (a.ultimo ? a.ultimo.getTime() : 0));
+
+        if (listaOffline.length > 0) {
+            let htmlOffline = '<div style="width:100%;font-size:12px;font-weight:700;color:#64748b;margin-top:6px;">⚪ Offline — último acesso:</div>';
+            listaOffline.forEach(o => {
+                const quando = o.ultimo
+                    ? o.ultimo.toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '')
+                    : 'sem registro';
+                htmlOffline += `
+                    <div style="display:flex;align-items:center;gap:6px;padding:6px 12px;background:#f8fafc;border:2px solid #cbd5e1;border-radius:20px;font-size:13px;color:#475569;">
+                        <span style="width:8px;height:8px;border-radius:50%;background:#94a3b8;display:inline-block;"></span>
+                        <strong style="color:#1a1a2e;">${o.nome}</strong> · ${quando}
+                    </div>
+                `;
+            });
+            divLista.innerHTML += htmlOffline;
+        }
+
         // ===== 6. CONTADORES =====
         const logados = promotoresComLocalizacao.length;
         const offline = promotores.length - logados;
