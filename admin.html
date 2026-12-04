@@ -6056,7 +6056,10 @@ async function carregarTrocasFeriado() {
     if (!div) return;
     try {
         const hoje = dataISOLocal(new Date());
-        const trocas = await apiFetch(`/rest/v1/roteiro_trocas?data=gte.${hoje}&order=data,promotor_id&select=*,promotores(nome)`);
+        const trocas = await apiFetch(`/rest/v1/roteiro_trocas?data=gte.${hoje}&order=data,promotor_id&select=*`);
+        const listaProm = await apiFetch('/rest/v1/promotores?select=id,nome');
+        const nomesProm = {};
+        listaProm.forEach(pr => nomesProm[pr.id] = pr.nome);
         if (trocas.length === 0) { div.innerHTML = '<div class="empty-state">Nenhuma troca programada.</div>'; return; }
         const lojasMap = {};
         todasLojas.forEach(l => lojasMap[l.id] = l.nome);
@@ -6067,7 +6070,7 @@ async function carregarTrocasFeriado() {
             const destino = t.loja_id ? `<strong>${nome(t.loja_id)}</strong>` : '<span style="color:#dc2626;font-weight:600;">Sem visita (sem outro dia na semana)</span>';
             html += `<tr>
                 <td>${novo}${dataBR(t.data)}</td>
-                <td>${t.promotores?.nome || '-'}</td>
+                <td>${nomesProm[t.promotor_id] || '-'}</td>
                 <td>${t.turno === 'tarde' ? 'Tarde' : 'Manhã'}</td>
                 <td>${nome(t.loja_original_id)}</td>
                 <td>${destino}</td>
