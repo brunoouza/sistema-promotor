@@ -5980,10 +5980,18 @@ async function processarTrocasFeriados(manual) {
             const meus = roteiros.filter(r => r.promotor_id === pid && r.dia_semana === dia && r.semana === sem);
             let rows = meus.filter(r => r.mes === mes && r.ano === ano);
             if (rows.length === 0) rows = meus.filter(r => r.roteiro_recorrente);
-            return rows.filter(r => r.lojas);
+            const vistos = new Set();
+            return rows.filter(r => {
+                if (!r.lojas) return false;
+                const chave = (r.turno || 'manha') + '|' + r.lojas.id;
+                if (vistos.has(chave)) return false;
+                vistos.add(chave);
+                return true;
+            });
         }
 
         const novas = [];
+        const avisosTurno = [];
         const semSolucao = [];
 
         for (const f of municipais) {
@@ -5993,6 +6001,11 @@ async function processarTrocasFeriados(manual) {
                 const rowsD = roteiroDoDia(pr.id, D);
                 const afetadas = rowsD.filter(r => mesmaCidade(r.lojas, f) && !jaTem(pr.id, f.data, turnoDe(r)));
                 if (afetadas.length === 0) continue;
+                // um registro por turno (se houver 2 lojas no mesmo turno, avisa para conferir manualmente)
+                const porTurno = new Map();
+                afetadas.forEach(a => { if (!porTurno.has(turnoDe(a))) porTurno.set(turnoDe(a), a); else avisosTurno.push(`${pr.nome} (${dataBR(f.data)})`); });
+                afetadas.length = 0;
+                porTurno.forEach(a => afetadas.push(a));
 
                 // candidatos: outros dias da mesma semana (seg-sáb), hoje em diante
                 const seg = new Date(D); seg.setDate(seg.getDate() - ((D.getDay() + 6) % 7));
@@ -6005,10 +6018,17 @@ async function processarTrocasFeriados(manual) {
                     const rowsE = roteiroDoDia(pr.id, E);
                     if (rowsE.length === 0) continue;
                     if (rowsE.some(r => holidayEm(iE, r.lojas))) continue;
+                    // a loja que entra no dia do feriado não pode ser de cidade em feriado nesse dia
+                    if (rowsE.some(r => holidayEm(f.data, r.lojas))) continue;
                     if (rowsE.some(r => jaTem(pr.id, iE, turnoDe(r)))) continue;
                     candidatos.push({ E, iE, rowsE, dist: Math.abs(E - D) });
                 }
                 candidatos.sort((a, b) => a.dist - b.dist || a.E - b.E);
+                candidatos.forEach(c => {
+                    const m = new Map();
+                    c.rowsE.forEach(r => { if (!m.has(turnoDe(r))) m.set(turnoDe(r), r); });
+                    c.rowsE = [...m.values()];
+                });
                 const escolhido = candidatos.find(c => c.rowsE.length >= afetadas.length) || null;
 
                 if (!escolhido) {
@@ -6036,12 +6056,22 @@ async function processarTrocasFeriados(manual) {
         }
 
         if (novas.length > 0) {
-            await apiFetch('/rest/v1/roteiro_trocas', 'POST', novas);
+            try {
+                await apiFetch('/rest/v1/roteiro_trocas', 'POST', novas);
+            } catch (e) {
+                // se algum registro já existir, grava um a um e ignora os repetidos
+                let gravadas = 0;
+                for (const n of novas) {
+                    try { await apiFetch('/rest/v1/roteiro_trocas', 'POST', n); gravadas++; } catch (e2) { console.warn('Troca ignorada:', n, e2.message); }
+                }
+                if (gravadas === 0) throw e;
+            }
             const nPromotores = new Set(novas.map(n => n.promotor_id)).size;
             showToast(`🔄 Feriado municipal: ${nPromotores} promotor(es) tiveram a loja trocada automaticamente. Veja em Feriados.`, semSolucao.length ? 'error' : 'success');
         } else if (manual) {
             showToast('✅ Tudo certo: nenhuma troca nova necessária.');
         }
+        if (avisosTurno.length) showToast('⚠️ Conferir roteiro (2 lojas no mesmo turno): ' + [...new Set(avisosTurno)].join(', '), 'error');
         carregarTrocasFeriado();
     } catch (erro) {
         console.error('Erro nas trocas de feriado:', erro);
